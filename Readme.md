@@ -1,140 +1,184 @@
-# Cannon's Algorithm
-***
+# Cannon Matrix Multiplication (Pilot + MPI)
 
-## What is Cannon's Algorithm?
+This repository contains two matrix-multiplication implementations related to Cannon's algorithm:
 
-Cannon's Algorithm was proposed in 1969 for a MIMD(Multiple Instruction Multiple Data).
-Since it was hard to find the original paper online, used another paper which describes the original
-algorithm more clearly.
+- `cannon.c`: a Pilot-based implementation that partitions work into rectangular blocks.
+- `MPI/mmult_cannon.c`: an MPI Cartesian-topology implementation (reference/example code).
 
-* Citation:
+The goal of this document is to provide an accurate, code-verified runbook for building, running, and troubleshooting both paths.
 
-  * *Original* : Cannon, L. E. (1969). A Cellular Computer To Implement The Kalman Filter Algorithm
-    (No. 603-Tl-0769). Montana State Univ Bozeman Engineering Research Labs.
+## Repository layout
 
-  * *My Reference* : Lee, H. J., Robertson, J. P., & Fortes, J. A. (1997, July). Generalized
-    Cannon's algorithm for parallel matrix multiplication. In Proceedings of the 11th international
-    conference on Supercomputing (pp. 44-51). ACM.
+- `cannon.c` - Pilot implementation.
+- `Makefile` - build rules for `cannon` (expects a Pilot installation).
+- `matGenerator.c` - generates one matrix file (`output.txt`) interactively.
+- `matrices/` - sample matrix inputs used by `cannon`.
+- `MPI/mmult_cannon.c` - MPI implementation using 2D Cartesian communicators.
+- `MPI/Makefile` - build rules for `mmult_cannon`.
+- `MPI/data/` - input files consumed by `mmult_cannon`.
 
-## What did I do?
+## Architecture overview
 
-I implemented the algorithm on a cluster and tried to improve the performance by also adding a
-multi-core support for the algorithm which the present algorithm does not take into consideration.
-Furthermore, to ensure that I complete the project, I limited the input to only two
-N x N matrices, and N % Processors = 0 for distribution.
+### 1) Pilot path (`cannon.c`)
 
-The project was implemented on SHARCNET using the Pilot library.
+High-level flow:
 
-### What is SHARCNET?
-*From its [website](https://www.sharcnet.ca/my/about)*
+1. `main` reads a matrix directory argument (`cannon matricesdir`).
+2. `loadMatrices` loads matrix files from that directory.
+3. `computeRef` initializes/updates a reference table used for shift-style indexing.
+4. `process` partitions output space and dispatches blocks to workers (`PI_CreateProcess`), or falls back to local execution when worker count is zero.
+5. Result matrix is printed to stdout.
 
-SHARCNET is a consortium of Canadian academic institutions who share a network of high performance computers.
+Important implementation details:
 
-### What is Pilot?
-*From its [website:](http://carmel.socs.uoguelph.ca/pilot)*
+- Arithmetic is `int`-based throughout.
+- Matrix files are loaded by listing the input directory; the code does not filter by extension.
+- The worker-count-dependent constraint is enforced in `calcWorkSize`: `dimensions^2 % workers == 0`.
 
-A new method of programming HPC clusters that leverages standard MPI while being easier for novice
-users to understand and utilize. MPI’s large and daunting API presents multiprogramming hazards
-that even trained programmers find difficult to cope with (such as dead-lock.) In such instances
-detecting the condition, let alone diagnosing the cause is overly challenging for beginning
-scientific programmers.
+### 2) MPI path (`MPI/mmult_cannon.c`)
 
-Pilot is designed for scientific programmers that are experts in their own field but often possess
-only elementary C and FORTRAN knowledge. In Pilot, formal elements from CSP, valuable for creating
-a sound theoretical basis, are kept “under the hood” of an “stdio.h - inspired” interface to avoid
-intimidating users with the need to learn a process algebra. In short, the goal of this work is to
-make HPC programming more accessible and hazard-free for scientific users.
+High-level flow:
 
-## Lessons learnt and outcome.
+1. Initializes MPI and creates a 2D Cartesian topology (`SetUp_Mesh`).
+2. Root rank reads `./data/mdata1.inp` and `./data/mdata2.inp`.
+3. Dimensions and data are broadcast/scattered across processes.
+4. Performs initial alignment and staged Cannon shifts (`MPI_Sendrecv_replace`).
+5. Gathers result blocks to rank 0 and prints matrices/results.
 
-This was an interesting undertaking. The algorithm has been around for quite sometime and there
-have been several implementations. Implementing it in Pilot was challenging overall. Since, it
-was suggested to me that I can test my implementation against one already out there and forego
-the pthread implementation, I have done so. However, towards the end several attempts(unsuccessful)
-were made to implement a pthread version.
+Important implementation details:
 
-The primary challenge was to decide how to distribute the matrices, the original algorithm does
-not have a suggestion, but assumes that there are N x N number of processors and does all the shift
-and compute calculation with that in mind. I decided to use the block distributed. To ensure that
-I focus more on the algorithm than all the possible test cases, I decided to only accept two
-dimensionally identical matrices and only accept number of processors which can evenly divide the
-matrix. This was a good design decision, since I did manage to complete the project.
+- Uses `float` matrix elements.
+- Requires process count to be a perfect square.
+- Requires block-divisible dimensions based on `sqrt(process_count)`.
 
-In hind sight, it was a worthwhile project, since I got a chance to implement a well known algorithm
-and also understand my own deficiencies and where I can improve, if I were to redo this project.
-For example, the original algorithm relies on shift-and-multiply. This is hard to do since every
-processor would have to be in a matrix where everyone is sharing information with their neighbour.
-Looking at other implementations I have come to realise that this is somewhat possible with some
-low level complicated MPI calls.
+## Input formats and constraints
 
-Another problem, I encountered was that I had to maintain a reference matrix which instead of simply
-building a smaller matrix on the slave node, I decided to have the full fledged matrix on every node,
-this causes problems since computing the next shift became O(n^2) this brought down the efficiency
-considerable. I sort of expected this, hence, I was going to try and have two matrices as references,
-and have the other matrix recompute the next shift on a separate thread/core whilst the former matrix
-would be used as references on a different core/thread. I am unhappy I made this decision. However,
-it was the only way I could think of to make it consistent and sound as possible.
+### `cannon.c` input format (directory of files)
 
-A few other blunders/short sightedness includes choosing to do everything under the precision of
-int, this caused headaches later when I realised I could not have numbers beyond a certain point
-otherwise the results become negative. I was at crossroads since changing everything to long long
-int had unintended consequences of having different answers. Another challenge had to do with the
-fact that there was no way to avoid sending messages back to the master node. This caused most
-hold ups as the matrix size increases there is more data being passed back to the master and
-hence more latency.
+Each matrix file format:
 
-Using Pilot was good, very intuitive and it helped me write more clear and concise  code. I
-should have/could have included MPI code directly in the Pilot program. Despite the fact that
-the MPI version code was faster, I feel much proud in the fact that my program is capable on
-running on over 200 cores and still produce the same output. Mathematically speaking there were
-a lot of challenges in terms of coming up with algorithms to compute the values in the Reference
-matrix in less than O(n^2), something I can improve next time around.
+```text
+<rows> <cols>
+<row 0 values...>
+<row 1 values...>
+...
+```
 
-After submitting my proposal, I took a careful look at the feedback I received and I like the idea
-of comparing a Pilot version with the MPI version and I have enclosed the corresponding graphs
-later in this section and with that respect I succeeded. As a note, the MPI version had to
-manipulated slightly for timing purposes. I also managed to have a serial and a Pilot version,
-hence success. The pthreads issue, as discussed earlier would have turned out slower than the
-Pilot and the serial version so it was abandoned completely.
+Constraints enforced or implied by code:
 
-## How to run?
+- Matrices must be square (`rows == cols`) for algorithm correctness.
+- Loaded matrices must share the same dimension.
+- The code assumes two matrices are used for multiplication.
+- Worker partitioning requires `N^2 % workers == 0` where `N` is matrix dimension.
+- Integer overflow is possible for large values/dimensions because `int` is used.
 
-*In order to run Makefile, you will have to extract the Pilot library(provided) and then change
-the working directory in the Makefile to point at the Pilot directory.*
+### `mmult_cannon.c` input format (`MPI/data/*.inp`)
 
-* To run the cannon.c program simply run the Makefile, and then:
+Files read (fixed paths):
 
-  * For 1 processor(serial):
+- `MPI/data/mdata1.inp`
+- `MPI/data/mdata2.inp`
 
-    	sqsub -q mpi -r 2 -n 1 -o log1 ./cannon matrices
+Each file begins with matrix dimensions, followed by matrix data values.
 
-  * For N processors(parallel):
+Constraints enforced by code:
 
-      	sqsub -q mpi -r 2 -n N -o logN ./cannon matrices
+- `A_cols == B_rows`
+- Number of MPI processes must be a perfect square.
+- Each matrix dimension must be divisible by `sqrt(num_processes)`.
 
-*NOTE: The matrices A and B are stored in the “matrices” folder. The matrices have to be both
-N x N, i.e. same size. Furthermore, the processors assigned have to be such that: N^2 mod numProcs = 0,
-they have to be perfectly divisible.*
+## Build instructions
 
-*To run the mmult_cannon.c program(MPI) version that was not coded by me, simply run the Makefile and then:
+### Build Pilot implementation
 
-    	sqsub -q mpi -n N -o logN ./mmult_cannon.c
+From repository root:
 
-*NOTE: There were a few side notes on how to run the program.*
+```bash
+make
+```
 
-  * Input               : Read files (mdata1.inp) for first input matrix 
-                        and (mdata2.inp) for second input matrix 
+Before building, review `Makefile`:
 
-  * Output              : Result of matrix matrix multiplication on Processor 0. 
+- `PILOTHOME` must point to your Pilot installation.
+- Compiler and linker flags are environment-specific (`mpicc -intel`, SHARCNET-era library paths).
 
-  * Necessary Condition : Number of Processes should be less than 
-                        or equal to 8. Matrices A and B should be 
-                        equally striped. that is Row size and 
-                        Column size should be properly divisible 
-                        by Number of processes used.
+If your toolchain differs, update the flags for your environment.
 
+### Build MPI implementation
 
-Moreover, both programs only accept 2 matrices.
-Finally, both Makefiles have a clean dependency to clean the directory after you are done.
+```bash
+make -C MPI
+```
 
-*The mmult program was NOT written by me. You can find it [here.](http://www.cs.umanitoba.ca/~comp4510/examples.html)*
+This compiles `MPI/mmult_cannon.c` into `MPI/mmult_cannon`.
+
+## Run instructions
+
+### Run `cannon` (Pilot)
+
+From repository root:
+
+```bash
+./cannon matrices
+```
+
+The program expects exactly one argument: the matrix directory.
+
+The historical SHARCNET submission examples from the original project were:
+
+```bash
+sqsub -q mpi -r 2 -n 1 -o log1 ./cannon matrices
+sqsub -q mpi -r 2 -n N -o logN ./cannon matrices
+```
+
+Use the launcher appropriate for your Pilot/MPI environment.
+
+### Run `mmult_cannon` (MPI)
+
+From `MPI/`:
+
+```bash
+mpirun -np 4 ./mmult_cannon
+```
+
+Replace `4` with any perfect-square process count compatible with your input dimensions.
+
+## Troubleshooting runbook
+
+### `cannon.c` failures
+
+- `USAGE: cannon matricesdir`
+  - Cause: missing/extra CLI args.
+  - Fix: pass exactly one directory argument.
+
+- `ERROR: There was problem loading the matrices!`
+  - Cause: unreadable file, malformed matrix file, or inconsistent dimensions.
+  - Fix: verify all files in input directory are valid matrix files with matching dimensions.
+
+- `ERROR: Dimension^2 % Processors != 0, please try a different number.`
+  - Cause: worker count incompatible with matrix size.
+  - Fix: choose a worker count that divides `N^2`.
+
+### `mmult_cannon.c` failures
+
+- `Can't open input file for Matrix A/B ..`
+  - Cause: missing `MPI/data/mdata1.inp` or `MPI/data/mdata2.inp`.
+  - Fix: verify working directory is `MPI/` and files exist.
+
+- `Number of Processors should be perfect square`
+  - Cause: invalid MPI process count.
+  - Fix: use `-np` values like 1, 4, 9, 16, ...
+
+- `Matrices Dimensions incompatible for Multiplication`
+  - Cause: `A_cols != B_rows`.
+  - Fix: provide compatible matrix dimensions.
+
+- `Matrices can't be divided among processors equally`
+  - Cause: dimensions not divisible by `sqrt(np)`.
+  - Fix: adjust matrix sizes or process count.
+
+## Developer workflow tips
+
+- For quick custom data generation, compile and run `matGenerator.c`; it writes `output.txt`.
+- Keep dedicated input directories clean: avoid non-matrix files in `matrices/` because `cannon.c` scans all entries.
+- Start with small matrices when changing algorithm logic to keep output readable and debug cycles short.
